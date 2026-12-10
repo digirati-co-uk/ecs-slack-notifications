@@ -197,8 +197,12 @@ def update_task_digest(event):
     dynamodb = boto3.resource("dynamodb", region_name=region)
     table = dynamodb.Table(table_name)
     event_detail = event["detail"]
-    event_id = event_detail["startedBy"]
     task_id = event_detail["taskArn"].split("/")[-1]
+    # Service deployments set startedBy (e.g. "ecs-svc/..."), grouping their
+    # tasks into one digest. Standalone tasks, such as those launched by an
+    # EventBridge schedule, may not - give each its own digest keyed on the
+    # task ID.
+    event_id = event_detail.get("startedBy") or task_id
 
     saved_event = get_dynamo_item(table, "startedBy", event_id)
 
@@ -370,7 +374,7 @@ def post_update_to_slack(event, item):
             "color": color,
             "fields": fields,
             "footer": "[ecs {}] {} {}".format(
-                e["launchType"].lower(), td_link, e["startedBy"]
+                e["launchType"].lower(), td_link, item["startedBy"]
             ),
         }
     ]
