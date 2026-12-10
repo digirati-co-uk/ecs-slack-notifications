@@ -176,13 +176,33 @@ def assign_task_to_group(item, task_id):
         groups.append([task_id])
 
 
+def is_clean_exit(event_detail):
+    """
+    True if a standalone task (not part of a service) stopped because its
+    essential container finished and every container exited with code 0 -
+    e.g. a scheduled task that ran to completion. Such a task always has a
+    stoppedReason ("Essential container in task exited"), but it hasn't
+    failed. Service tasks are expected to keep running, so they never count.
+    """
+    if event_detail.get("group", "").startswith("service:"):
+        return False
+    if event_detail.get("stopCode") != "EssentialContainerExited":
+        return False
+    containers = event_detail.get("containers", [])
+    return bool(containers) and all(c.get("exitCode") == 0 for c in containers)
+
+
 def update_task_digest(event):
     table_name = table_task_digest
     dynamodb = boto3.resource("dynamodb", region_name=region)
     table = dynamodb.Table(table_name)
     event_detail = event["detail"]
-    event_id = event_detail["startedBy"]
     task_id = event_detail["taskArn"].split("/")[-1]
+    # Service deployments set startedBy (e.g. "ecs-svc/..."), grouping their
+    # tasks into one digest. Standalone tasks, such as those launched by an
+    # EventBridge schedule, may not - give each its own digest keyed on the
+    # task ID.
+    event_id = event_detail.get("startedBy") or task_id
 
     saved_event = get_dynamo_item(table, "startedBy", event_id)
 
@@ -201,7 +221,11 @@ def update_task_digest(event):
         print(("EXISTING DIGEST DETECTED: Id " + event_id + " - reconciling"))
         item["tasks"][task_id] = event_detail["lastStatus"]
 
-        if "stoppedReason" in event_detail:
+        if is_clean_exit(event_detail):
+            # A standalone task (e.g. a scheduled job) that ran to completion
+            # - not a failure, so drop any reason recorded by an earlier event.
+            item.get("stoppedReason", {}).pop(task_id, None)
+        elif "stoppedReason" in event_detail:
             if "stoppedReason" in item:
                 item["stoppedReason"][task_id] = event_detail["stoppedReason"]
             else:
@@ -311,7 +335,12 @@ def post_update_to_slack(event, item):
     td = e["taskDefinitionArn"].split("/")[-1]
     task_arn = e["taskArn"].split("/")[-1]
     ecs_url = "https://console.aws.amazon.com/ecs/home?region=" + region + "#/"
-    srv_url = ecs_url + "clusters/" + cluster + "/services/" + service + "/tasks"
+    if e["group"].startswith("service:"):
+        srv_url = ecs_url + "clusters/" + cluster + "/services/" + service + "/tasks"
+    else:
+        # Standalone task (e.g. a scheduled job) - there's no service page,
+        # so link to the task itself.
+        srv_url = ecs_url + "clusters/" + cluster + "/tasks/" + task_arn + "/details"
     td_url = ecs_url + "taskDefinitions/" + td.replace(":", "/")
     td_link = "<" + td_url + "|" + td + ">"
 
@@ -350,7 +379,7 @@ def post_update_to_slack(event, item):
             "color": color,
             "fields": fields,
             "footer": "[ecs {}] {} {}".format(
-                e["launchType"].lower(), td_link, e["startedBy"]
+                e["launchType"].lower(), td_link, item["startedBy"]
             ),
         }
     ]
