@@ -335,7 +335,12 @@ def post_update_to_slack(event, item):
     td = e["taskDefinitionArn"].split("/")[-1]
     task_arn = e["taskArn"].split("/")[-1]
     ecs_url = "https://console.aws.amazon.com/ecs/home?region=" + region + "#/"
-    srv_url = ecs_url + "clusters/" + cluster + "/services/" + service + "/tasks"
+    if e["group"].startswith("service:"):
+        srv_url = ecs_url + "clusters/" + cluster + "/services/" + service + "/tasks"
+    else:
+        # Standalone task (e.g. a scheduled job) - there's no service page,
+        # so link to the task itself.
+        srv_url = ecs_url + "clusters/" + cluster + "/tasks/" + task_arn + "/details"
     td_url = ecs_url + "taskDefinitions/" + td.replace(":", "/")
     td_link = "<" + td_url + "|" + td + ">"
 
