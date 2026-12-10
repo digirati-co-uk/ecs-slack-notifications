@@ -176,6 +176,22 @@ def assign_task_to_group(item, task_id):
         groups.append([task_id])
 
 
+def is_clean_exit(event_detail):
+    """
+    True if a standalone task (not part of a service) stopped because its
+    essential container finished and every container exited with code 0 -
+    e.g. a scheduled task that ran to completion. Such a task always has a
+    stoppedReason ("Essential container in task exited"), but it hasn't
+    failed. Service tasks are expected to keep running, so they never count.
+    """
+    if event_detail.get("group", "").startswith("service:"):
+        return False
+    if event_detail.get("stopCode") != "EssentialContainerExited":
+        return False
+    containers = event_detail.get("containers", [])
+    return bool(containers) and all(c.get("exitCode") == 0 for c in containers)
+
+
 def update_task_digest(event):
     table_name = table_task_digest
     dynamodb = boto3.resource("dynamodb", region_name=region)
@@ -201,7 +217,11 @@ def update_task_digest(event):
         print(("EXISTING DIGEST DETECTED: Id " + event_id + " - reconciling"))
         item["tasks"][task_id] = event_detail["lastStatus"]
 
-        if "stoppedReason" in event_detail:
+        if is_clean_exit(event_detail):
+            # A standalone task (e.g. a scheduled job) that ran to completion
+            # - not a failure, so drop any reason recorded by an earlier event.
+            item.get("stoppedReason", {}).pop(task_id, None)
+        elif "stoppedReason" in event_detail:
             if "stoppedReason" in item:
                 item["stoppedReason"][task_id] = event_detail["stoppedReason"]
             else:
